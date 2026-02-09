@@ -1,0 +1,200 @@
+local breaker = {}
+local remote = game.ReplicatedStorage:FindFirstChild("breakremote")
+local binFolder = workspace:FindFirstChild("bin")
+local Debris = game:GetService("Debris")
+
+-- Recycle part by moving it "out of the way"
+local function recycle(part)
+	part.Anchored = true
+	part.CFrame = CFrame.new(0, -10000, 0)
+end
+
+-- Returns nil for now (placeholder for bin system)
+local function getFromBin()
+	return nil
+end
+
+-- Checks if a voxel touches the given sphere
+local function touchesSphere(voxel, sphere)
+	local vPos, vHalf = voxel.Position, voxel.Size / 2
+	local sPos, sRadius = sphere.Position, sphere.Size.X / 2
+
+	local closest = Vector3.new(
+		math.clamp(sPos.X, vPos.X - vHalf.X, vPos.X + vHalf.X),
+		math.clamp(sPos.Y, vPos.Y - vHalf.Y, vPos.Y + vHalf.Y),
+		math.clamp(sPos.Z, vPos.Z - vHalf.Z, vPos.Z + vHalf.Z)
+	)
+
+	return (closest - sPos).Magnitude <= sRadius
+end
+
+-- Small voxel check and random break effect
+local function checkVoxelSize(part, sphere)
+	local volume = part.Size.X * part.Size.Y * part.Size.Z
+	if touchesSphere(part, sphere) and volume <= 1.5^3 then
+		if math.random(0, 20) == 0 then
+			part.CollisionGroup = "Debry"
+			part.Anchored = false
+			part.Size = Vector3.new(1, 1, 1)
+			local direction = (sphere.Position - part.Position).Unit
+			local bv = Instance.new("BodyVelocity")
+			bv.Velocity = direction * 10
+			bv.MaxForce = Vector3.new(4000, 4000, 4000)
+			bv.Parent = part
+			Debris:AddItem(bv, 0.2)
+			Debris:AddItem(part, 3)
+			return false
+		end
+		recycle(part)
+		return false
+	end
+end
+
+-- Create a “sphere part” for breaking
+function breaker.createSphere(pos, size)
+	local sphere = Instance.new("Part")
+	sphere.Shape = Enum.PartType.Ball
+	sphere.Size = Vector3.new(size, size, size)
+	sphere.Anchored = true
+	sphere.CanCollide = false
+	sphere.CFrame = CFrame.new(pos)
+	sphere.Transparency = 1
+	sphere.Material = Enum.Material.SmoothPlastic
+	sphere.Parent = workspace
+	return sphere
+end
+
+-- Returns largest dimension
+local function maxSize(part)
+	return math.max(part.Size.X, part.Size.Y, part.Size.Z)
+end
+
+-- Compares size similarity between two voxels
+local function similarSize(a, b)
+	local points = 0
+	if a.Size.X == b.Size.X then points += 1 end
+	if a.Size.Y == b.Size.Y then points += 1 end
+	if a.Size.Z == b.Size.Z then points += 1 end
+	return points >= 2
+end
+
+-- Direction from A to B relative to A
+local function relativeDir(a, b)
+	local rel = a.CFrame:PointToObjectSpace(b.Position)
+	local absX, absY, absZ = math.abs(rel.X), math.abs(rel.Y), math.abs(rel.Z)
+
+	if absX > absY and absX > absZ then
+		return (rel.X > 0) and "Right" or "Left"
+	elseif absY > absX and absY > absZ then
+		return (rel.Y > 0) and "Up" or "Down"
+	else
+		return (rel.Z > 0) and "Back" or "Front"
+	end
+end
+
+-- Merge voxel differences along one axis
+local function mergeDifference(a, b)
+	if a.Size.X ~= b.Size.X and a.Size.Y == b.Size.Y and a.Size.Z == b.Size.Z then
+		local offset = b.Size.X / 2
+		a.Size = a.Size + Vector3.new(b.Size.X, 0, 0)
+		a.CFrame = a.CFrame * CFrame.new(offset, 0, 0)
+		b:Destroy()
+		return
+	end
+	if a.Size.Y ~= b.Size.Y and a.Size.X == b.Size.X and a.Size.Z == b.Size.Z then
+		local offset = b.Size.Y / 2
+		a.Size = a.Size + Vector3.new(0, b.Size.Y, 0)
+		a.CFrame = a.CFrame * CFrame.new(0, offset, 0)
+		b:Destroy()
+		return
+	end
+	if a.Size.Z ~= b.Size.Z and a.Size.X == b.Size.X and a.Size.Y == b.Size.Y then
+		local offset = b.Size.Z / 2
+		a.Size = a.Size + Vector3.new(0, 0, b.Size.Z)
+		a.CFrame = a.CFrame * CFrame.new(0, 0, offset)
+		b:Destroy()
+		return
+	end
+
+	local dir = relativeDir(a, b)
+	if dir == "Front" then a.CFrame = a.CFrame * CFrame.new(0, 0, -b.Size.Z / 2) end
+	if dir == "Back" then a.CFrame = a.CFrame * CFrame.new(0, 0, b.Size.Z / 2) end
+	if dir == "Left" then a.CFrame = a.CFrame * CFrame.new(-b.Size.X / 2, 0, 0) end
+	if dir == "Right" then a.CFrame = a.CFrame * CFrame.new(b.Size.X / 2, 0, 0) end
+	if dir == "Up" then a.CFrame = a.CFrame * CFrame.new(0, b.Size.Y / 2, 0) end
+	if dir == "Down" then a.CFrame = a.CFrame * CFrame.new(0, -b.Size.Y / 2, 0) end
+
+	a.Size = a.Size + b.Size
+	b:Destroy()
+end
+
+-- Check if two voxels are touching
+local function adjacent(v1, v2)
+	local d = v1.Position - v2.Position
+	local tol = 1e-6
+	return (math.abs(math.abs(d.X) - v1.Size.X) < tol and math.abs(d.Y) < tol and math.abs(d.Z) < tol)
+		or (math.abs(math.abs(d.Y) - v1.Size.Y) < tol and math.abs(d.X) < tol and math.abs(d.Z) < tol)
+		or (math.abs(math.abs(d.Z) - v1.Size.Z) < tol and math.abs(d.X) < tol and math.abs(d.Y) < tol)
+end
+
+-- Main voxel creation
+local index = 1
+function breaker.CreateVoxel(part, sphere, folder)
+	if not sphere then
+		local voxSize = part.Size / 2
+		for x = 0, 1 do
+			for y = 0, 1 do
+				for z = 0, 1 do
+					local voxel = getFromBin() or part:Clone()
+					voxel.Name = "voxel" .. index
+					voxel.Anchored = true
+					voxel.Size = voxSize
+					voxel.Parent = folder or part.Parent
+					index += 1
+				end
+			end
+		end
+		recycle(part)
+		return voxSize.X * voxSize.Y * voxSize.Z
+	end
+
+	if checkVoxelSize(part, sphere) == false then return end
+	local voxSize = part.Size / 2
+	local half = voxSize / 2
+
+	for x = 0, 1 do
+		for y = 0, 1 do
+			for z = 0, 1 do
+				local voxel = getFromBin() or part:Clone()
+				voxel.Name = "voxel" .. index
+				voxel.Anchored = true
+				voxel.Size = voxSize
+				voxel.CFrame = part.CFrame * CFrame.new(Vector3.new(x*voxSize.X, y*voxSize.Y, z*voxSize.Z) - half)
+				voxel.Parent = folder or part.Parent
+
+				if touchesSphere(voxel, sphere) then
+					breaker.CreateVoxel(voxel, sphere)
+				else
+					if folder then
+						local children = folder:GetChildren()
+						for i = 1, #children do
+							local other = children[i]
+							if other ~= voxel and other:IsA("BasePart") and similarSize(voxel, other) and adjacent(voxel, other) then
+								mergeDifference(voxel, other)
+							end
+						end
+					end
+				end
+				index += 1
+			end
+		end
+	end
+	recycle(part)
+end
+
+-- Fires the server event to break a part
+function breaker.breakAt(part, position, size)
+	remote:FireServer(part, position, size)
+end
+
+return breaker
